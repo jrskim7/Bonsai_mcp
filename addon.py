@@ -19,16 +19,31 @@ import ifcopenshell.util.element
 
 
 class _LazyIfcStore:
-    """Resolve bonsai's IfcStore on first use instead of at import time.
+    """Resolve Bonsai/BlenderBIM's IfcStore on first use.
 
-    Blender loads legacy add-ons before it registers extensions, so importing
-    ``bonsai.bim`` here would fail (Bonsai sets REGISTERED_BBIM_PACKAGE during
-    its own registration) and abort this add-on's registration entirely.
+    If the BIM package is not installed in the Blender runtime, keep the add-on
+    importable and return a clean "no IFC file loaded" response instead of
+    crashing the whole socket server during startup.
     """
 
     def __getattr__(self, name):
-        from bonsai.bim.ifc import IfcStore as _IfcStore
-        return getattr(_IfcStore, name)
+        try:
+            from bonsai.bim.ifc import IfcStore as _IfcStore
+            return getattr(_IfcStore, name)
+        except Exception:
+            return getattr(_FallbackIfcStore, name)
+
+
+class _FallbackIfcStore:
+    """Graceful fallback for systems without the Bonsai BIM dependency."""
+
+    @staticmethod
+    def get_file():
+        return None
+
+    @staticmethod
+    def set_file(file):
+        return None
 
 
 IfcStore = _LazyIfcStore()
@@ -174,8 +189,19 @@ class BlenderMCPServer:
                                     pass
                             return None
                         
-                        # Schedule execution in main thread
-                        bpy.app.timers.register(execute_wrapper, first_interval=0.0)
+                        # Schedule execution in Blender's main thread when available.
+                        # In headless/background runs there may be no timer loop that
+                        # processes a queued callback, so fall back to running it
+                        # immediately instead of leaving the socket response hanging.
+                        try:
+                            if hasattr(bpy.app, "timers"):
+                                registered = bpy.app.timers.register(execute_wrapper, first_interval=0.0)
+                                if not registered:
+                                    execute_wrapper()
+                            else:
+                                execute_wrapper()
+                        except Exception:
+                            execute_wrapper()
                     except json.JSONDecodeError:
                         # Incomplete data, wait for more
                         pass
